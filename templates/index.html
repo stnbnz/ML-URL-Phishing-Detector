@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deteksi URL Phishing</title>
+<style>
+  :root {
+    --bg: #f4f6fb; --card: #ffffff; --text: #1e293b; --muted: #64748b;
+    --border: #e2e8f0; --primary: #2563eb; --ok: #16a34a; --bad: #dc2626;
+    --ok-bg: #dcfce7; --bad-bg: #fee2e2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8;
+      --border: #334155; --primary: #3b82f6; --ok: #4ade80; --bad: #f87171;
+      --ok-bg: #14532d; --bad-bg: #7f1d1d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 40px 16px; }
+  h1 { font-size: 1.6rem; margin: 0 0 6px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--border);
+          border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+  .row { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; padding: 12px 14px; font-size: 1rem;
+          border: 1px solid var(--border); border-radius: 10px;
+          background: var(--bg); color: var(--text); }
+  input:focus { outline: 2px solid var(--primary); }
+  button.main { padding: 12px 20px; border: 0; border-radius: 10px; font-size: 1rem;
+                background: var(--primary); color: #fff; cursor: pointer; }
+  button.main:disabled { opacity: .6; cursor: wait; }
+  .examples { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .examples span { color: var(--muted); font-size: .85rem; }
+  .chip { padding: 4px 10px; font-size: .8rem; border-radius: 999px; cursor: pointer;
+          border: 1px solid var(--border); background: transparent; color: var(--text); }
+  .chip:hover { border-color: var(--primary); }
+  .verdict { display: inline-block; padding: 6px 14px; border-radius: 999px;
+             font-weight: 700; margin-bottom: 12px; }
+  .verdict.ok { background: var(--ok-bg); color: var(--ok); }
+  .verdict.bad { background: var(--bad-bg); color: var(--bad); }
+  .url { word-break: break-all; font-family: ui-monospace, Menlo, Consolas, monospace;
+         font-size: .85rem; color: var(--muted); margin: 0 0 14px; }
+  .bar { height: 12px; background: var(--border); border-radius: 999px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; transition: width .5s; }
+  .score { display: flex; justify-content: space-between; font-size: .85rem;
+           color: var(--muted); margin-top: 6px; }
+  ul { margin: 14px 0 0; padding-left: 20px; }
+  li { margin-bottom: 4px; }
+  .none { color: var(--muted); margin: 14px 0 0; }
+  .error { color: var(--bad); margin: 12px 0 0; }
+  footer { color: var(--muted); font-size: .8rem; text-align: center; margin-top: 24px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Deteksi URL Phishing</h1>
+  <p class="sub">Model Random Forest memeriksa ciri-ciri URL, lalu memberi skor kemungkinan phishing.</p>
+
+  <div class="card">
+    <div class="row">
+      <input id="url" type="text" placeholder="Contoh: https://www.facebook.com/login" autocomplete="off">
+      <button class="main" id="btn">Periksa</button>
+    </div>
+    <div class="examples">
+      <span>Coba:</span>
+      <button class="chip" data-u="https://www.facebook.com/login">facebook.com</button>
+      <button class="chip" data-u="https://www.instagram.com/accounts/login/">instagram.com</button>
+      <button class="chip" data-u="https://www.tokopedia.com">tokopedia.com</button>
+      <button class="chip" data-u="http://faceb00k-login.xyz/verify.php">faceb00k-login.xyz</button>
+      <button class="chip" data-u="https://instagram.com.verify-akun.top/login">instagram.com.verify-akun.top</button>
+      <button class="chip" data-u="https://klikbca-verifikasi.top/akun/verifikasi">klikbca-verifikasi.top</button>
+    </div>
+    <p class="error" id="error" hidden></p>
+  </div>
+
+  <div class="card" id="result" hidden>
+    <div class="verdict" id="verdict"></div>
+    <p class="url" id="shownUrl"></p>
+    <div class="bar"><div id="fill"></div></div>
+    <div class="score"><span>Skor phishing</span><strong id="score"></strong></div>
+    <div id="reasons"></div>
+  </div>
+
+  <footer>Dataset sintetis untuk demonstrasi. Hasil bukan jaminan keamanan 100%.</footer>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const input = $("url"), btn = $("btn");
+
+  async function check() {
+    const url = input.value.trim();
+    $("error").hidden = true;
+    if (!url) { showError("Masukkan URL terlebih dahulu."); return; }
+    btn.disabled = true; btn.textContent = "Memeriksa...";
+    try {
+      const res = await fetch("/api/predict", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Terjadi kesalahan.");
+      render(data);
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      btn.disabled = false; btn.textContent = "Periksa";
+    }
+  }
+
+  function render(d) {
+    const pct = Math.round(d.probability * 1000) / 10;
+    const bad = d.is_phishing;
+    $("result").hidden = false;
+    $("verdict").className = "verdict " + (bad ? "bad" : "ok");
+    $("verdict").textContent = bad ? "Terdeteksi PHISHING" : "Kemungkinan AMAN";
+    $("shownUrl").textContent = d.url;
+    $("score").textContent = pct + "%";
+    const fill = $("fill");
+    fill.style.background = bad ? "var(--bad)" : "var(--ok)";
+    fill.style.width = "0";
+    requestAnimationFrame(() => { fill.style.width = pct + "%"; });
+
+    const box = $("reasons");
+    box.replaceChildren();
+    if (d.indicators.length) {
+      const ul = document.createElement("ul");
+      d.indicators.forEach((t) => {
+        const li = document.createElement("li");
+        li.textContent = t;
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+    } else {
+      const p = document.createElement("p");
+      p.className = "none";
+      p.textContent = "Tidak ditemukan ciri mencurigakan yang menonjol.";
+      box.appendChild(p);
+    }
+  }
+
+  function showError(msg) {
+    const el = $("error");
+    el.textContent = msg; el.hidden = false;
+  }
+
+  btn.addEventListener("click", check);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
+  document.querySelectorAll(".chip").forEach((c) =>
+    c.addEventListener("click", () => { input.value = c.dataset.u; check(); }));
+</script>
+</body>
+</html>
